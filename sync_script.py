@@ -435,7 +435,7 @@ def build_rich_html(post, translated_text, media_items=None):
         fa_html = _escape_with_br(translated_clean)
         parts.append(f"<blockquote>{fa_html}<cite>🇮🇷 ترجمه فارسی</cite></blockquote>")
 
-    # 3. Divider + Original English text on the bottom
+    # 3. Divider + Original English text on the bottom (US flag)
     if original_text:
         en_html = _escape_with_br(original_text)
         en_isolated = f"\u2066{en_html}\u2069"
@@ -444,14 +444,21 @@ def build_rich_html(post, translated_text, media_items=None):
             parts.append("<hr/>")
             parts.append(
                 "<details>"
-                "<summary><b>🇬🇧 متن اصلی (English Original)</b></summary>"
+                "<summary><b>🇺🇸 متن اصلی (English Original)</b></summary>"
                 f"<p>{en_isolated}</p>"
                 "</details>"
             )
         else:
-            parts.append(f"<blockquote>{en_isolated}<cite>🇬🇧 Original English</cite></blockquote>")
+            parts.append(f"<blockquote>{en_isolated}<cite>🇺🇸 Original English</cite></blockquote>")
 
-    # 4. Compact footer (no button row)
+    # 4. Channel hyperlink button (visual label: عمو سکرت‌الله ©️)
+    parts.append(
+        '<tg-button-row align="center">'
+        '<tg-button type="url" style="success" url="https://t.me/secretollah">عمو سکرت‌الله ©️</tg-button>'
+        "</tg-button-row>"
+    )
+
+    # 5. Compact footer
     safe_link = html.escape(post["link"], quote=True)
     footer_items = []
     post_time = _parse_post_time(post.get("date_str"))
@@ -460,7 +467,6 @@ def build_rich_html(post, translated_text, media_items=None):
         fallback_dt = post_time.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         footer_items.append(f'<tg-time unix="{unix_ts}" format="dT">{fallback_dt}</tg-time>')
     footer_items.append(f'<a href="{safe_link}">Clash Report 🇹🇷</a>')
-    footer_items.append("🫰@secretollah")
     footer_items.append("#خبر #سیاست")
     parts.append(f'<footer>{" • ".join(footer_items)}</footer>')
 
@@ -468,13 +474,17 @@ def build_rich_html(post, translated_text, media_items=None):
 
 
 def build_classic_caption(post, translated_text, max_len=1024):
-    """Fallback classic HTML caption (Persian on top, expandable English on bottom)."""
+    """Fallback classic HTML caption (Persian on top, expandable English with US flag on bottom)."""
     original_text = (post.get("text") or "").strip()
     translated_clean = (translated_text or "").strip()
     has_distinct_translation = bool(translated_clean and translated_clean != original_text)
 
-    footer = f'\n\n<a href="{html.escape(post["link"], quote=True)}">Clash Report 🇹🇷</a>\n🫰@secretollah\n#خبر #سیاست'
-    footer_visible_len = len("Clash Report 🇹🇷\n🫰@secretollah\n#خبر #سیاست") + 2
+    footer = (
+        f'\n\n<a href="{html.escape(post["link"], quote=True)}">Clash Report 🇹🇷</a>\n'
+        '<a href="https://t.me/secretollah">عمو سکرت‌الله ©️</a>\n'
+        "#خبر #سیاست"
+    )
+    footer_visible_len = len("Clash Report 🇹🇷\nعمو سکرت‌الله ©️\n#خبر #سیاست") + 2
 
     if not original_text:
         return footer.strip()
@@ -488,12 +498,12 @@ def build_classic_caption(post, translated_text, max_len=1024):
         en_snip = original_text if len(original_text) <= en_limit else original_text[:en_limit - 1].rstrip() + "…"
         return (
             f"<blockquote>🇮🇷 {html.escape(fa_snip)}</blockquote>\n\n"
-            f"<blockquote expandable>🇬🇧 \u2066{html.escape(en_snip)}\u2069</blockquote>"
+            f"<blockquote expandable>🇺🇸 \u2066{html.escape(en_snip)}\u2069</blockquote>"
             f"{footer}"
         )
 
     en_snip = original_text if len(original_text) <= budget else original_text[:budget - 1].rstrip() + "…"
-    return f"<blockquote>🇬🇧 \u2066{html.escape(en_snip)}\u2069</blockquote>{footer}"
+    return f"<blockquote>🇺🇸 \u2066{html.escape(en_snip)}\u2069</blockquote>{footer}"
 
 
 def send_rich_to_telegram(rich_html, media_items=None, is_rtl=True):
