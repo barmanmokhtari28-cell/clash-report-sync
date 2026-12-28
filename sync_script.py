@@ -327,7 +327,30 @@ def download_post_media(post):
     return downloaded
 
 
+def _translate_chunk_google(chunk):
+    url = "https://translate.googleapis.com/translate_a/single"
+    params = {
+        "client": "gtx",
+        "sl": "en",
+        "tl": "fa",
+        "dt": "t",
+        "q": chunk,
+    }
+    res = requests.get(url, params=params, headers={"User-Agent": HEADERS["User-Agent"]}, timeout=10)
+    if res.status_code == 200:
+        data = res.json()
+        if isinstance(data, list) and data and isinstance(data[0], list):
+            translated = "".join(part[0] for part in data[0] if part and part[0])
+            if translated.strip():
+                return translated.strip()
+    else:
+        print(f"[WARN] Google Translate returned HTTP {res.status_code}")
+    return None
+
+
 def _translate_chunk_mymemory(chunk):
+    if len(chunk.encode("utf-8")) > 480:
+        return None
     url = f"https://api.mymemory.translated.net/get?q={quote(chunk)}&langpair=en|fa&de=githubactions@syncbot.org"
     res = requests.get(url, timeout=10)
     if res.status_code == 200:
@@ -335,6 +358,8 @@ def _translate_chunk_mymemory(chunk):
         translated = data.get("responseData", {}).get("translatedText", "")
         if translated and not translated.startswith("MYMEMORY WARNING"):
             return html.unescape(translated)
+    else:
+        print(f"[WARN] MyMemory returned HTTP {res.status_code}")
     return None
 
 
@@ -372,25 +397,34 @@ def translate_to_persian(text):
             continue
 
         trans = None
+        # Attempt 1: Google Translate (most reliable for GitHub Actions)
         try:
-            trans = _translate_chunk_mymemory(p_clean)
+            trans = _translate_chunk_google(p_clean)
         except Exception as e:
-            print(f"[DEBUG] MyMemory error: {e}")
+            print(f"[WARN] Google Translate error: {e}")
 
+        # Attempt 2: MyMemory API
+        if not trans:
+            try:
+                trans = _translate_chunk_mymemory(p_clean)
+            except Exception as e:
+                print(f"[WARN] MyMemory error: {e}")
+
+        # Attempt 3: Lingva API
         if not trans:
             try:
                 trans = _translate_chunk_lingva(p_clean)
             except Exception as e:
-                print(f"[DEBUG] Lingva error: {e}")
+                print(f"[WARN] Lingva error: {e}")
 
         translated_paragraphs.append(trans if trans else p_clean)
 
     result = "\n".join(translated_paragraphs).strip()
-    if result and result != text:
+    if result and result != text.strip():
         print("[DEBUG] Successfully translated caption to Persian.")
         return result
 
-    print("[DEBUG] Translation failed across all providers. Using original text.")
+    print("[ERROR] Translation failed across all providers. Persian box cannot be generated for this post.")
     return text
 
 
@@ -416,7 +450,7 @@ def _media_tag_for_item(item):
 
 
 def build_rich_html(post, translated_text, media_items=None):
-    """Builds Bot API 10.2+ Rich HTML with attached media, Persian on top, collapsible English below."""
+    """Builds Bot API 10.2+ Rich HTML with media, Persian blockquote (no flag label), and collapsible English."""
     parts = []
     original_text = (post.get("text") or "").strip()
     translated_clean = (translated_text or "").strip()
@@ -430,10 +464,10 @@ def build_rich_html(post, translated_text, media_items=None):
             inner = "\n".join(_media_tag_for_item(item) for item in media_items)
             parts.append(f"<tg-collage>\n{inner}\n</tg-collage>")
 
-    # 2. Persian translation on top (no extra label)
+    # 2. Persian translation box on top (kept intact, only the Iran flag label removed)
     if has_distinct_translation:
         fa_html = _escape_with_br(translated_clean)
-        parts.append(f"<blockquote>{fa_html}</blockquote>")
+        parts.append(f"<blockquote><p>{fa_html}</p></blockquote>")
 
     # 3. Divider + Original English text on the bottom (US flag)
     if original_text:
@@ -449,7 +483,7 @@ def build_rich_html(post, translated_text, media_items=None):
                 "</details>"
             )
         else:
-            parts.append(f"<blockquote>{en_isolated}<cite>🇺🇸 Original English</cite></blockquote>")
+            parts.append(f"<blockquote><p>{en_isolated}</p><cite>🇺🇸 Original English</cite></blockquote>")
 
     # 4. Channel hyperlink button (visual label: عمو سکرت‌الله ©️)
     parts.append(
@@ -682,6 +716,8 @@ def main():
 
         # Attempt 1: Rich Message with directly uploaded media bytes (attach://)
         rich_html = build_rich_html(post, translated_text, media_items=media_items)
+        print(f"[DEBUG] Generated Rich HTML:\n{rich_html}\n")
+
         res = send_rich_to_telegram(rich_html, media_items=media_items, is_rtl=True)
         print(f"[DEBUG] sendRichMessage Response for {post['id']}: {res}")
 
