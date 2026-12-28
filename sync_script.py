@@ -1,7 +1,6 @@
 import os
 import re
 import html
-import time
 import requests
 from bs4 import BeautifulSoup
 from datetime import datetime, timezone
@@ -37,7 +36,7 @@ def scrape_channel():
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
     }
     print(f"[DEBUG] Fetching URL: {url}")
-    response = requests.get(url, headers=headers)
+    response = requests.get(url, headers=headers, timeout=20)
     print(f"[DEBUG] HTTP Status Code: {response.status_code}")
 
     if response.status_code != 200:
@@ -109,7 +108,6 @@ def _translate_chunk_mymemory(chunk):
     return None
 
 def _translate_chunk_lingva(chunk):
-    # Lingva public mirrors
     mirrors = [
         "https://lingva.ml/api/v1/en/fa/",
         "https://translate.plausibility.cloud/api/v1/en/fa/",
@@ -155,7 +153,6 @@ def translate_to_persian(text):
             except Exception as e:
                 print(f"[DEBUG] Lingva error: {e}")
 
-        # Fallback: keep original text for this line if all failed
         if trans:
             translated_paragraphs.append(trans)
         else:
@@ -169,7 +166,125 @@ def translate_to_persian(text):
     print("[DEBUG] Translation failed across all providers. Using original text.")
     return text
 
-def send_to_telegram(media_type, media_url, caption):
+def _parse_post_time(date_str):
+    if not date_str:
+        return None
+    try:
+        return datetime.fromisoformat(date_str.replace("Z", "+00:00"))
+    except Exception as e:
+        print(f"[DEBUG] Error parsing date '{date_str}': {e}")
+        return None
+
+def _escape_with_br(text):
+    return html.escape(text).replace("\n", "<br>")
+
+def build_rich_html(post, translated_text, include_media=True):
+    """Builds Bot API 10.1–10.5 Rich HTML with Persian on top and collapsible English below."""
+    parts = []
+    original_text = (post.get("text") or "").strip()
+    translated_clean = (translated_text or "").strip()
+    has_distinct_translation = bool(translated_clean and translated_clean != original_text)
+
+    # 1. Media block (placed cleanly at the top)
+    if include_media:
+        if post.get("video_url"):
+            safe_video = html.escape(post["video_url"], quote=True)
+            parts.append(f'<video src="{safe_video}"></video>')
+        elif post.get("photo_url"):
+            safe_photo = html.escape(post["photo_url"], quote=True)
+            parts.append(f'<img src="{safe_photo}"/>')
+
+    # 2. Persian translation on top (prominent blockquote with citation)
+    if has_distinct_translation:
+        fa_html = _escape_with_br(translated_clean)
+        parts.append(f"<blockquote>{fa_html}<cite>🇮🇷 ترجمه فارسی</cite></blockquote>")
+
+    # 3. Divider + Original English text on the bottom
+    if original_text:
+        en_html = _escape_with_br(original_text)
+        # LRI/PDI Unicode isolates keep English punctuation ordered cleanly in RTL messages
+        en_isolated = f"\u2066{en_html}\u2069"
+
+        if has_distinct_translation:
+            parts.append("<hr/>")
+            parts.append(
+                "<details>"
+                "<summary><b>🇬🇧 متن اصلی (English Original)</b></summary>"
+                f"<p>{en_isolated}</p>"
+                "</details>"
+            )
+        else:
+            # Translation failed: show original English directly so it isn't hidden
+            parts.append(f"<blockquote>{en_isolated}<cite>🇬🇧 Original English</cite></blockquote>")
+
+    # 4. Styled native Rich Button row (Bot API 10.3+)
+    safe_link = html.escape(post["link"], quote=True)
+    parts.append(
+        '<tg-button-row align="center">'
+        f'<tg-button type="url" style="primary" url="{safe_link}">🔗 منبع اصلی (Clash Report)</tg-button>'
+        '<tg-button type="url" style="success" url="https://t.me/secretollah">📢 @secretollah</tg-button>'
+        "</tg-button-row>"
+    )
+
+    # 5. Footer with localized live Telegram timestamp, signature & hashtags
+    footer_items = []
+    post_time = _parse_post_time(post.get("date_str"))
+    if post_time:
+        unix_ts = int(post_time.timestamp())
+        fallback_dt = post_time.astimezone(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        footer_items.append(f'<tg-time unix="{unix_ts}" format="dT">{fallback_dt}</tg-time>')
+    footer_items.append("🫰@secretollah")
+    footer_items.append("#خبر #سیاست")
+    parts.append(f'<footer>{" • ".join(footer_items)}</footer>')
+
+    return "\n".join(parts)
+
+def build_classic_caption(post, translated_text, max_len=1024):
+    """Fallback classic HTML caption (Persian on top, expandable English on bottom)."""
+    original_text = (post.get("text") or "").strip()
+    translated_clean = (translated_text or "").strip()
+    has_distinct_translation = bool(translated_clean and translated_clean != original_text)
+
+    footer = f'\n\n<a href="{html.escape(post["link"], quote=True)}">Clash Report 🇹🇷</a>\n🫰@secretollah\n#خبر #سیاست'
+    footer_visible_len = len("Clash Report 🇹🇷\n🫰@secretollah\n#خبر #سیاست") + 2
+
+    if not original_text:
+        return footer.strip()
+
+    budget = max(100, max_len - footer_visible_len - 20)
+
+    if has_distinct_translation:
+        # Allocate ~60% to Persian translation, ~40% to English original
+        fa_limit = int(budget * 0.6)
+        en_limit = budget - fa_limit
+        fa_snip = translated_clean if len(translated_clean) <= fa_limit else translated_clean[:fa_limit - 1].rstrip() + "…"
+        en_snip = original_text if len(original_text) <= en_limit else original_text[:en_limit - 1].rstrip() + "…"
+        return (
+            f"<blockquote>🇮🇷 {html.escape(fa_snip)}</blockquote>\n\n"
+            f"<blockquote expandable>🇬🇧 \u2066{html.escape(en_snip)}\u2069</blockquote>"
+            f"{footer}"
+        )
+
+    en_snip = original_text if len(original_text) <= budget else original_text[:budget - 1].rstrip() + "…"
+    return f"<blockquote>🇬🇧 \u2066{html.escape(en_snip)}\u2069</blockquote>{footer}"
+
+def send_rich_to_telegram(rich_html, is_rtl=True):
+    url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendRichMessage"
+    payload = {
+        "chat_id": CHANNEL_ID,
+        "rich_message": {
+            "html": rich_html,
+            "is_rtl": is_rtl
+        }
+    }
+    try:
+        response = requests.post(url, json=payload, timeout=30)
+        return response.json()
+    except Exception as e:
+        print(f"[DEBUG] Network error calling sendRichMessage: {e}")
+        return None
+
+def send_classic_to_telegram(media_type, media_url, caption):
     if media_type == "video":
         url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendVideo"
         payload = {
@@ -220,17 +335,12 @@ def main():
         now_utc = datetime.now(timezone.utc)
 
         for post in posts:
-            if post["date_str"]:
-                try:
-                    post_time = datetime.fromisoformat(post["date_str"])
-                    time_diff = now_utc - post_time
-                    diff_seconds = time_diff.total_seconds()
-
-                    if 0 <= diff_seconds <= 3600:
-                        new_posts.append(post)
-                        print(f"[DEBUG] Post {post['id']} was published {int(diff_seconds // 60)} minutes ago. Selected.")
-                except Exception as e:
-                    print(f"[DEBUG] Error parsing date for post {post['id']}: {e}")
+            post_time = _parse_post_time(post.get("date_str"))
+            if post_time:
+                diff_seconds = (now_utc - post_time).total_seconds()
+                if 0 <= diff_seconds <= 3600:
+                    new_posts.append(post)
+                    print(f"[DEBUG] Post {post['id']} was published {int(diff_seconds // 60)} minutes ago. Selected.")
 
         if not new_posts:
             print("[DEBUG] No posts found in the last 1 hour. Selecting the absolute latest 1 post to test.")
@@ -248,15 +358,6 @@ def main():
         print(f"\n--- Processing Post {post['id']} ---")
 
         translated_text = translate_to_persian(post["text"])
-        escaped_text = html.escape(translated_text) if translated_text else ""
-
-        if escaped_text:
-            caption = f"<blockquote>{escaped_text}</blockquote>\n\n"
-        else:
-            caption = ""
-
-        # Signature and hashtags
-        caption += f'<a href="{post["link"]}">Clash Report 🇹🇷</a>\n🫰@secretollah\n#خبر\n#سیاست'
 
         if post["video_url"]:
             media_type = "video"
@@ -271,27 +372,35 @@ def main():
             media_url = None
             print("[DEBUG] Detected Text-Only Post.")
 
-        res = send_to_telegram(media_type, media_url, caption)
-        print(f"[DEBUG] Telegram Response for {post['id']}: {res}")
+        # Attempt 1: New Telegram Rich Message (with media, RTL, collapsible English, buttons, live timestamp)
+        rich_html = build_rich_html(post, translated_text, include_media=True)
+        res = send_rich_to_telegram(rich_html, is_rtl=True)
+        print(f"[DEBUG] sendRichMessage Response for {post['id']}: {res}")
 
         if res and res.get("ok"):
-            print(f"[DEBUG] Successfully posted ID {post['id']} to Telegram.")
-            last_id = post["id"]
-            save_last_processed_id(last_id)
-        else:
-            if media_type != "text":
-                print(f"[DEBUG] Media send failed. Retrying post {post['id']} as text-only.")
-                fallback_res = send_to_telegram("text", None, caption)
-                print(f"[DEBUG] Telegram Fallback Response: {fallback_res}")
-                if fallback_res and fallback_res.get("ok"):
-                    print(f"[DEBUG] Fallback successfully posted ID {post['id']}.")
-                    last_id = post["id"]
-                    save_last_processed_id(last_id)
-                    continue
+            print(f"[DEBUG] Successfully posted rich message ID {post['id']}.")
+        elif media_type != "text":
+            # Attempt 2: Keep media using classic sendPhoto/sendVideo with Persian on top + expandable English below
+            print(f"[DEBUG] Rich media post failed. Falling back to classic {media_type} for {post['id']}.")
+            classic_caption = build_classic_caption(post, translated_text, max_len=1024)
+            fallback_res = send_classic_to_telegram(media_type, media_url, classic_caption)
+            print(f"[DEBUG] Classic media fallback Response: {fallback_res}")
 
-            print(f"[ERROR] Failed to post ID {post['id']}.")
-            last_id = post["id"]
-            save_last_processed_id(last_id)
+            if not (fallback_res and fallback_res.get("ok")):
+                # Attempt 3: Send Rich Message without media so text still gets posted nicely
+                print(f"[DEBUG] Classic media failed. Retrying rich text-only for {post['id']}.")
+                text_rich_html = build_rich_html(post, translated_text, include_media=False)
+                text_res = send_rich_to_telegram(text_rich_html, is_rtl=True)
+                print(f"[DEBUG] Rich text-only fallback Response: {text_res}")
+        else:
+            # Attempt 2 for text-only: Classic sendMessage fallback
+            print(f"[DEBUG] Rich text post failed. Falling back to classic sendMessage for {post['id']}.")
+            classic_text = build_classic_caption(post, translated_text, max_len=4096)
+            fallback_res = send_classic_to_telegram("text", None, classic_text)
+            print(f"[DEBUG] Classic text fallback Response: {fallback_res}")
+
+        last_id = post["id"]
+        save_last_processed_id(last_id)
 
 if __name__ == "__main__":
     main()
