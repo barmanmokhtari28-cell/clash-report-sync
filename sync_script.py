@@ -430,10 +430,10 @@ def build_rich_html(post, translated_text, media_items=None):
             inner = "\n".join(_media_tag_for_item(item) for item in media_items)
             parts.append(f"<tg-collage>\n{inner}\n</tg-collage>")
 
-    # 2. Persian translation on top
+    # 2. Persian translation on top (no extra label)
     if has_distinct_translation:
         fa_html = _escape_with_br(translated_clean)
-        parts.append(f"<blockquote>{fa_html}<cite>🇮🇷 ترجمه فارسی</cite></blockquote>")
+        parts.append(f"<blockquote>{fa_html}</blockquote>")
 
     # 3. Divider + Original English text on the bottom (US flag)
     if original_text:
@@ -497,7 +497,7 @@ def build_classic_caption(post, translated_text, max_len=1024):
         fa_snip = translated_clean if len(translated_clean) <= fa_limit else translated_clean[:fa_limit - 1].rstrip() + "…"
         en_snip = original_text if len(original_text) <= en_limit else original_text[:en_limit - 1].rstrip() + "…"
         return (
-            f"<blockquote>🇮🇷 {html.escape(fa_snip)}</blockquote>\n\n"
+            f"<blockquote>{html.escape(fa_snip)}</blockquote>\n\n"
             f"<blockquote expandable>🇺🇸 \u2066{html.escape(en_snip)}\u2069</blockquote>"
             f"{footer}"
         )
